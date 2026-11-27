@@ -1,0 +1,14 @@
+# simulator / verifier
+mujoco==4.0.1
+numpy>=2.0
+matplotlib>=3.8
+pillow
+pytest
+# evaluation and training (versions used for the reported results)
+torch==2.10.0
+transformers==5.7.0
+vllm==0.19.1
+trl==1.19.0
+peft==0.22.0
+datasets==4.8.5
+accelerate==1.13.0

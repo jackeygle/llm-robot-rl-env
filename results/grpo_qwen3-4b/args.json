@@ -1,0 +1,17 @@
+{
+ "model": "Qwen/Qwen3-4B",
+ "out": "runs/grpo_qwen3-4b",
+ "max_steps": 150,
+ "lr": 5e-05,
+ "lora_r": 32,
+ "num_generations": 8,
+ "prompts_per_step": 8,
+ "micro_batch": 8,
+ "max_completion": 2048,
+ "temperature": 0.9,
+ "train_maps": 4,
+ "use_vllm": true,
+ "vllm_mem": 0.3,
+ "save_steps": 25,
+ "seed": 0
+}
