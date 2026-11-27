@@ -1,22 +1,104 @@
 # llm-robot-rl-env
 
-An RL environment in which a language model writes a **Python controller for a mobile robot**, and a
-verifier scores the controller by running it in a MuJoCo simulation on freshly generated maps. The repo
-covers the whole loop: environment, sandboxed verifier, task suite, baseline evaluation of open models,
-GRPO fine-tuning with LoRA, and a before/after comparison.
+RL environments in which a language model works on **Python controllers for a mobile robot**, and a
+verifier scores the code by running it in a MuJoCo simulation on freshly generated maps. Two tasks share
+the simulator, sandbox and verifier:
+
+1. **Fix a buggy controller** (`bugs/`): the model gets a controller with 1-3 injected bugs and a failing
+   test log, and replies with SEARCH/REPLACE edits. **GRPO on Qwen3-8B doubled the fix rate on held-out
+   instances, including bug types and navigation tasks never seen in training.**
+2. **Write a controller from scratch** (`tasks/`): 18 navigation tasks. Too hard for the 1.7B-8B models
+   tested; RL could not create a capability the base model never showed (15 of 18 tasks never solved in 64 samples), and
+   the write-up below documents why.
+
+The repo covers the whole loop: environment, sandboxed verifier, reward-hacking tests, task generation,
+baseline evaluation, GRPO + LoRA training on a Slurm cluster, before/after comparison and failure analysis.
 
 ![environment](docs/env_3d.png)
 
-*MuJoCo renders of eight tasks with the reference controller (blue trail; red disc = goal).*
+*MuJoCo renders of eight navigation tasks with the reference controller (blue trail; red disc = goal).*
 
-## Results
+## Headline result: bug fixing
 
-All numbers: 18 tasks x 8 samples, temperature 0.7, the same fixed test-split maps for every model;
-95% intervals from a two-level bootstrap over tasks and samples.
+Qwen3-8B (non-thinking, LoRA r=32), 120 GRPO steps x 64 replies, one H100, ~2 h. Evaluated on 136
+instances that were never trained on, 8 samples each, fixed hidden maps; deltas are paired, with 95%
+bootstrap intervals over instances and samples.
 
-Full tables, per-task numbers and failure analyses are in [`results/`](results/).
+| split | instances | base | GRPO v1 (47 train instances) | GRPO v2 (243 train instances) |
+|---|---|---|---|---|
+| all held-out | 136 | 0.177 | 0.324 (+0.147 [+0.092, +0.205]) | **0.347 (+0.170 [+0.119, +0.223])** |
+| test: seen bug types, new instances | 31 | 0.214 | 0.371 (+0.157 [+0.040, +0.286]) | **0.512 (+0.298 [+0.161, +0.435])** |
+| new bug types (never trained on) | 42 | 0.226 | **0.333 (+0.107 [+0.030, +0.193])** | 0.312 (+0.086 [+0.024, +0.164]) |
+| new navigation tasks (never trained on) | 63 | 0.127 | 0.296 (+0.169 [+0.081, +0.260]) | **0.290 (+0.163 [+0.093, +0.248])** |
+| pass@8, all | 136 | 0.301 | 0.412 (+0.110 [+0.044, +0.184]) | 0.434 (+0.132 [+0.074, +0.191]) |
 
-**Baselines** (Qwen3, non-thinking mode, vLLM):
+Numbers are fix rates (pass@1): the edited controller must reach the goal on all 8 hidden maps.
+Base models: Qwen3-1.7B 0.043, Qwen3-4B 0.077, Qwen3-8B 0.177 (`results/bugfix/`).
+
+![bug-fixing learning curve](docs/bugfix_learning_curve.png)
+
+**What made it work.** RL only sharpens what the model can already do sometimes. The 8B base model fixes
+~18% of instances, so the task sits in the learnable band; training used only instances the base model
+fixed in 1-7 of 8 probe samples (47 of 184 train instances in v1, 243 of 866 in v2), so every GRPO group
+had both successes and failures. Five times more training instances (v2) mostly helped on the in-distribution
+test split (0.37 -> 0.51); transfer to unseen bug types and tasks was already there in v1.
+
+**What it learned** (v1, fix rate before -> after, all held-out splits): comparison flipped `<`/`>`
+0.01 -> 0.29, `atan2` arguments swapped 0.00 -> 0.38, sign flipped 0.07 -> 0.27, `min`/`max` swapped 0.15 -> 0.37,
+single-bug instances 0.23 -> 0.47, A* controllers 0.13 -> 0.28. **Not learned:** a constant off by 10x
+(0.00 -> 0.00, the test log rarely points at it), a removed update line (0.17 -> 0.16), three stacked bugs
+(0.07 -> 0.10).
+
+**Checked for hacking.** Every passing reply is an edit block (no whole-file rewrites to a simpler
+controller); the median passing edit changes 2 lines before and after training; the larger edits that
+appear after training rewrite a block while fixing two bugs at once, and all A* ones still use the planner.
+Format errors fell from 32 to 14 (v1) and 9 (v2) of 1,088 replies.
+
+**Known limitation.** The verifier checks behaviour on hidden maps, not code: a reply that fixes the bug
+that matters and leaves a latent one (e.g. `max` instead of `min` in a clearance check that never binds on
+easy maps) passes. Harder hidden maps or per-bug checks would close this, as in real test suites.
+
+## The bug-fixing environment
+
+* **Bug injection** (`bugs/mutate.py`): AST-located edits spliced into the original source so comments and
+  formatting survive, and parentheses are only added where precedence requires them (they would otherwise
+  give the bug away). Nine bug types: sign flip, `+`/`-` and `*`/`/` swaps, `<`/`>` flips, `min`/`max`,
+  x/y index swap, constant x10 or x0.1, `and`/`or`, `atan2` argument order, a dropped update line.
+* **Instances** (`bugs/generate.py`): working controller x task x 1-3 bugs. An instance is kept only if the
+  original reaches the goal on every map and the buggy version fails at least one *visible* map (so the test
+  log shows a failure) and one *hidden* map (where the fix is scored). 671 candidates -> 320 instances;
+  1,002 after the v2 expansion.
+* **Prompt** (`bugs/prompt.py`): task, interface, the buggy `controller.py`, and a CI-style log from two visible
+  maps ("map 2: FAIL, collided ... at step 45", "control() raised TypeError ... (controller.py line 23)").
+* **Answer = a diff of the one whitelisted file** (`bugs/edits.py`): SEARCH/REPLACE blocks, each SEARCH must
+  match exactly one place. Matching tolerates whitespace like code-editing agents do; the first baseline
+  showed 539 of 670 rejected edits differed from the file only in indentation.
+* **Splits**: train; test (same bug types, other instances and maps); new bug types (x/y swap and `and`/`or`
+  never appear in training); new tasks (four navigation tasks never appear in training).
+
+## Writing controllers from scratch: what did not work, and why
+
+Baselines on the 18 navigation tasks (8 samples each): Qwen3-1.7B / 4B / 8B pass@1 0.014 / 0.056 / 0.132.
+
+1. **GRPO on Qwen3-4B (150 steps)** doubled the mean score (0.132 -> 0.332) by **collapsing onto a
+   straight-line controller**: on four tasks all 8 samples matched the hand-written `naive_straight.py`
+   map by map; the obstacle list was read and ignored. Early, ambitious avoidance code crashed (score ~0),
+   short straight-line code always ran and earned ~0.5 on sparse maps, so group-relative advantages
+   rewarded simplicity.
+2. **Environment fixes**: an exception now only zeroes its own map (before, one crash zeroed all eight and
+   made ambitious code score below trivial code); a 36-beam lidar was added to the observation. Training
+   only on tasks where a straight line fails then gave a significant held-out gain (+0.178 mean score), but
+   inspection showed another shortcut: the controller clipped x and y speed separately, drove a dog-leg, and
+   so slipped past blockers that the map generator always placed at the midpoint of the start-goal line.
+3. **Why**: with 64 samples per task, Qwen3-4B solved only 3 of 18 tasks at least once; on the six wall,
+   gap and U-trap tasks between 0 and 8 of 512 episodes (64 samples x 8 maps) reached the goal, four of them
+   none at all. RL had nothing to amplify there.
+   Qwen3 thinking mode ran past 8k tokens before answering.
+
+Hence the bug-fixing task: same environment, a difficulty that can be dialled (number of bugs, controller
+complexity) and measured before training.
+
+### Earlier results in detail (controller writing)
 
 | model | pass@1 | pass@8 | mean score |
 |---|---|---|---|
@@ -24,47 +106,21 @@ Full tables, per-task numbers and failure analyses are in [`results/`](results/)
 | Qwen3-4B | 0.056 [0.000, 0.139] | 0.111 | 0.132 |
 | Qwen3-8B | 0.132 [0.000, 0.285] | 0.167 | 0.181 |
 
-**GRPO on Qwen3-4B** (LoRA r=32, 150 steps x 64 completions, train tasks and train maps only, 2.5 h on one H100):
+GRPO on Qwen3-4B (first run, before the environment fixes):
 
 | subset | metric | before | after | delta [95% CI] |
 |---|---|---|---|---|
 | all | pass@1 | 0.056 | 0.153 | +0.097 [+0.000, +0.215] |
-| all | mean score | 0.132 | 0.332 | **+0.199 [+0.102, +0.308]** |
-| train tasks | mean score | 0.147 | 0.392 | +0.245 [+0.127, +0.376] |
-| held-out tasks | pass@1 | 0.000 | 0.000 | +0.000 |
+| all | mean score | 0.132 | 0.332 | +0.199 [+0.102, +0.308] |
 | held-out tasks | mean score | 0.081 | 0.119 | +0.039 [-0.031, +0.121] |
 
 ![training curves](docs/training_curves.png)
-![pass@1 per task](docs/compare_pass1.png)
 
-### What the model actually learned
+Note that subtracting a per-task baseline from the reward would change nothing: GRPO advantages are already
+relative within the group. What changes the outcome is the relative reward of different solutions and the
+task distribution.
 
-The mean score doubled (and is above the untrained 8B's 0.181), but the failure analysis shows **mode collapse
-onto a straight-line controller**, not obstacle avoidance:
-
-* On `t05`, `t06`, `t11` and `t15` all 8 samples score the same, and the per-map outcomes are identical to
-  the hand-written `naive_straight.py` on the same maps (0.51, 0.27, 0.51, 0.51). The trained controllers
-  read the obstacle list and ignore it.
-* Mean completion length halved (1007 → 539 tokens). Runtime errors on the maps went from 355 to 0;
-  collisions went from 436 to 710.
-* Gains are real where a straight line is the answer (`t01`, `t02`, `t16`: pass 4/8, 4/8, 0/8 → 8/8, 8/8, 6/8)
-  and absent where it is not (walls, U-traps, held-out tasks).
-
-Why: early on, ambitious avoidance code mostly crashes or collides (score ≈ 0), while a short straight-line
-controller always runs and earns ~0.5 on sparse maps through partial credit. Group-relative advantages
-therefore reward simplicity, and the policy converges on it. Nothing was hacked (every point the
-straight-line controller earns is legitimate), but partial credit plus a difficulty cliff pushed
-exploration to the safest low-value solution.
-
-Directions that would change this, none tried yet: train only on tasks where a straight line scores ~0
-(blockers, walls) so that only avoidance earns reward; weight reaching the goal more heavily than partial
-progress; keep diversity (more generations per prompt, higher temperature, entropy bonus); or warm-start
-with rejection-sampled correct solutions from a larger model. Note that subtracting a per-task baseline
-(e.g. the naive score) from the reward would change nothing: GRPO advantages are already relative within
-the group.
-
-
-## The task
+## The controller-writing task
 
 The model receives a task description and an interface spec and must reply with one code block that
 defines `controller.py`:
@@ -197,6 +253,22 @@ MODEL=Qwen/Qwen3-1.7B STEPS=150 OUT=runs/grpo sbatch -p gpu-h100-80g scripts/grp
 python -m evaluation.run_eval --model Qwen/Qwen3-1.7B --adapter runs/grpo/final --out outputs/eval/grpo
 python -m evaluation.analyze compare outputs/eval/baseline/qwen3-1.7b outputs/eval/grpo --out outputs/step6
 ```
+
+Bug-fixing pipeline:
+
+```bash
+sbatch -p batch-skl scripts/gen_bugs.sbatch                       # generate instances (CPU)
+MODULE=bugs.run_eval RUNS="--model Qwen/Qwen3-8B --splits train --n 8 --out outputs/bugfix/eval/train_probe/qwen3-8b" \
+  sbatch -p gpu-debug scripts/eval_model.sbatch                   # probe: which train instances are learnable
+MODEL=Qwen/Qwen3-8B OUT=runs/grpo8b_bugfix sbatch -p gpu-h100-80g scripts/grpo_bugfix.sbatch
+RUN=runs/grpo8b_bugfix sbatch --dependency=afterany:<train job> scripts/eval_bugfix_trained.sbatch
+python -m bugs.compare outputs/bugfix/eval/baseline/qwen3-8b outputs/bugfix/eval/grpo8b_bugfix/final --out outputs/bugfix/compare
+```
+
+Cluster notes that cost time: vLLM needs the module's own `libstdc++` first on `LD_LIBRARY_PATH` (set in
+`env.sh`); vLLM 0.19 does not run on V100; GRPO with 8B, 3.5k-token prompts and colocated vLLM needs
+`--micro-batch 2` on an 80 GB GPU; a B300 node failed to JIT-compile FlashInfer kernels; submitting one job
+to several GPU partitions (`-p a,b,c`) starts far sooner than waiting on one.
 
 To watch the 3D simulation (needs a display, e.g. an Open OnDemand desktop):
 `python -m sim.viewer --task t09_u_trap --file solutions/reference_astar.py`
