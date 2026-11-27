@@ -65,14 +65,7 @@ def render_episode(spec, control, rc, camera="overview", size=480, every=1, labe
     return frames, ep.status
 
 
-def load_controller(code: str):
-    from verifier.static_check import check_code
-    chk = check_code(code)
-    if not chk.ok:
-        raise SystemExit(f"refusing to run: {chk.detail}")
-    ns: dict = {}
-    exec(compile(code, "controller.py", "exec"), ns)  # noqa: S102  (trusted / statically checked code)
-    return ns["control"]
+from .controller_io import load_controller  # noqa: E402,F401  (re-exported)
 
 
 def main():

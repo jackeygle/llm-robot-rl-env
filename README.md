@@ -37,6 +37,13 @@ Base models: Qwen3-1.7B 0.043, Qwen3-4B 0.077, Qwen3-8B 0.177 (`results/bugfix/`
 
 ![bug-fixing learning curve](docs/bugfix_learning_curve.png)
 
+![buggy vs fixed](docs/bugfix_demo_u_trap.gif)
+
+*Held-out instance `astar/t13_limited_u_trap/4` (sign error in the box-distance formula). Left: the buggy
+A* controller walks into the U and times out. Right: after the edit by the GRPO-trained model, the robot
+discovers the trap with its short-range sensor, backs out and goes around. The base model fixed this
+instance in 0 of 8 samples, the trained model in 8 of 8.*
+
 **What made it work.** RL only sharpens what the model can already do sometimes. The 8B base model fixes
 ~18% of instances, so the task sits in the learnable band; training used only instances the base model
 fixed in 1-7 of 8 probe samples (47 of 184 train instances in v1, 243 of 866 in v2), so every GRPO group
@@ -272,6 +279,7 @@ to several GPU partitions (`-p a,b,c`) starts far sooner than waiting on one.
 
 To watch the 3D simulation (needs a display, e.g. an Open OnDemand desktop):
 `python -m sim.viewer --task t09_u_trap --file solutions/reference_astar.py`
-(or `--completion <run>/completions.jsonl --sample 0` for a model-written controller).
+(or `--completion <run>/completions.jsonl --sample 0` for a model-written controller), and for bug fixing
+`python -m sim.viewer --instance astar/t13_limited_u_trap/4 --version buggy|original|model --completion <bug-fix completions>`.
 Without a display, `MUJOCO_GL=egl python -m sim.render3d --task t09_u_trap --controller solutions/reference_astar.py --out u_trap.gif`
 writes an animated GIF.
