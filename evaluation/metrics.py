@@ -26,9 +26,20 @@ def _per_task(records: list[dict]) -> dict[str, list[dict]]:
     return by
 
 
+def map_success(rs: list[dict]) -> float:
+    """Mean over completions of the fraction of evaluation maps reached (0 for code that never ran).
+
+    Finer-grained than pass@k, which needs every map: going from 4/8 to 6/8 maps shows up here."""
+    if not rs:
+        return float("nan")
+    fr = [(sum(e == "reached" for e in r["episodes"]) / len(r["episodes"])) if r.get("episodes") else 0.0 for r in rs]
+    return float(np.mean(fr))
+
+
 def task_stats(rs: list[dict], ks=(1, 8)) -> dict:
     n, c = len(rs), sum(r["passed"] for r in rs)
-    out = {"n": n, "passed": c, "mean_score": float(np.mean([r["score"] for r in rs])) if rs else float("nan")}
+    out = {"n": n, "passed": c, "mean_score": float(np.mean([r["score"] for r in rs])) if rs else float("nan"),
+           "map_success": map_success(rs)}
     for k in ks:
         out[f"pass@{k}"] = pass_at_k(n, c, k) if n >= k else float("nan")
     return out
@@ -58,6 +69,7 @@ def summarize(records: list[dict], ks=(1, 8), n_boot: int = 2000) -> dict:
     summary = {"n_tasks": len(by), "n_completions": sum(len(v) for v in by.values())}
     metrics = {f"pass@{k}": (lambda rs, k=k: task_stats(rs, (k,))[f"pass@{k}"]) for k in ks}
     metrics["mean_score"] = lambda rs: float(np.mean([r["score"] for r in rs]))
+    metrics["map_success"] = map_success
     for name, fn in metrics.items():
         point = float(np.nanmean([fn(rs) for rs in by.values()]))
         lo, hi = bootstrap_ci(by, fn, n_boot=n_boot)

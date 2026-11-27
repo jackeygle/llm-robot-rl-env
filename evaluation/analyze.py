@@ -18,7 +18,7 @@ import numpy as np
 from tasks.registry import TASKS, TASKS_BY_ID
 from verifier.verify import ENV_ERROR
 
-from .metrics import pass_at_k
+from .metrics import map_success, pass_at_k
 
 
 def load(d: str) -> list[dict]:
@@ -68,14 +68,16 @@ def compare(before: str, after: str, out: str) -> str:
         keep = [t.id for t in TASKS if subset == "all" or t.role == subset]
         a = {k: v for k, v in A.items() if k in keep}
         b = {k: v for k, v in B.items() if k in keep}
-        for name, fn in (("pass@1", p1), ("pass@8", p8), ("mean score", ms)):
+        for name, fn in (("pass@1", p1), ("pass@8", p8), ("mean score", ms), ("map success", map_success)):
             va, vb = np.mean([fn(v) for v in a.values()]), np.mean([fn(v) for v in b.values()])
             lo, hi = paired_delta_ci(a, b, fn)
             L.append(f"| {subset} | {name} | {va:.3f} | {vb:.3f} | {vb - va:+.3f} [{lo:+.3f}, {hi:+.3f}] |")
-    L += ["", "| task | role | level | pass@1 before | pass@1 after | score before | score after |", "|---|---|---|---|---|---|---|"]
+    L += ["", "| task | role | level | pass@1 before | pass@1 after | score before | score after | maps reached before | after |",
+          "|---|---|---|---|---|---|---|---|---|"]
     for t in TASKS:
         if t.id in A and t.id in B:
-            L.append(f"| {t.id} | {t.role} | {t.level} | {p1(A[t.id]):.2f} | {p1(B[t.id]):.2f} | {ms(A[t.id]):.2f} | {ms(B[t.id]):.2f} |")
+            L.append(f"| {t.id} | {t.role} | {t.level} | {p1(A[t.id]):.2f} | {p1(B[t.id]):.2f} | {ms(A[t.id]):.2f} | {ms(B[t.id]):.2f} "
+                     f"| {map_success(A[t.id]):.2f} | {map_success(B[t.id]):.2f} |")
     ca = Counter(r["category"] for v in A.values() for r in v)
     cb = Counter(r["category"] for v in B.values() for r in v)
     cats = sorted(set(ca) | set(cb))

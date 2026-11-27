@@ -46,7 +46,7 @@ def generate(model: str, tasks, n: int, args) -> list[dict]:
     lora = LoRARequest("adapter", 1, args.adapter) if args.adapter else None
     t0 = time.time()
     outs = llm.chat([messages(t) for t in tasks], sp, lora_request=lora,
-                    chat_template_kwargs={"enable_thinking": False}, use_tqdm=False)
+                    chat_template_kwargs={"enable_thinking": args.thinking}, use_tqdm=False)
     dt = time.time() - t0
     recs = []
     for t, o in zip(tasks, outs):
@@ -77,21 +77,25 @@ def score(recs: list[dict], n_maps: int | None, workers: int) -> list[dict]:
     return out
 
 
-def report_md(summary: dict, by_role: dict, title: str) -> str:
+def report_md(summary: dict, by_role: dict, title: str, ks=(1, 8)) -> str:
     def fmt(m):
         return f"{m['value']:.3f} [{m['ci95'][0]:.3f}, {m['ci95'][1]:.3f}]"
-    L = [f"# {title}\n", "| subset | tasks | completions | pass@1 | pass@8 | mean score |", "|---|---|---|---|---|---|"]
+    cols = [f"pass@{k}" for k in ks] + ["mean score", "map success"]
+    L = [f"# {title}\n", "| subset | tasks | completions | " + " | ".join(cols) + " |", "|---|---|---|" + "---|" * len(cols)]
     for name, s in [("all", summary)] + list(by_role.items()):
         if s.get("n_tasks"):
-            L.append(f"| {name} | {s['n_tasks']} | {s['n_completions']} | {fmt(s['pass@1'])} | {fmt(s['pass@8'])} | {fmt(s['mean_score'])} |")
+            vals = [fmt(s[f"pass@{k}"]) for k in ks] + [fmt(s["mean_score"]), fmt(s["map_success"])]
+            L.append(f"| {name} | {s['n_tasks']} | {s['n_completions']} | " + " | ".join(vals) + " |")
     L += ["", "95% intervals: two-level bootstrap over tasks and samples. Environment errors are excluded "
           f"(count: {summary['env_error_excluded']}).", "", "## Outcome categories (all completions)", "",
           "| " + " | ".join(summary["categories"]) + " |", "|" + "---|" * len(summary["categories"]),
           "| " + " | ".join(str(v) for v in summary["categories"].values()) + " |", "",
-          "## Per task", "", "| task | role | level | pass@1 | pass@8 | mean score | passed/n |", "|---|---|---|---|---|---|---|"]
+          "## Per task", "", "| task | role | level | " + " | ".join(f"pass@{k}" for k in ks) + " | mean score | map success | passed/n |",
+          "|---|---|---|" + "---|" * (len(ks) + 3)]
     for tid, s in summary["per_task"].items():
         t = TASKS_BY_ID[tid]
-        L.append(f"| {tid} | {t.role} | {t.level} | {s['pass@1']:.2f} | {s['pass@8']:.2f} | {s['mean_score']:.2f} | {s['passed']}/{s['n']} |")
+        L.append(f"| {tid} | {t.role} | {t.level} | " + " | ".join(f"{s[f'pass@{k}']:.2f}" for k in ks)
+                 + f" | {s['mean_score']:.2f} | {s['map_success']:.2f} | {s['passed']}/{s['n']} |")
     return "\n".join(L) + "\n"
 
 
@@ -112,6 +116,7 @@ def main() -> None:
     ap.add_argument("--out", required=True)
     ap.add_argument("--score-only", action="store_true")
     ap.add_argument("--eager", action="store_true", help="skip CUDA graph capture (faster start-up)")
+    ap.add_argument("--thinking", action="store_true", help="Qwen3 thinking mode (reason before answering)")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     comp_path = os.path.join(args.out, "completions.jsonl")
@@ -130,14 +135,16 @@ def main() -> None:
     with open(os.path.join(args.out, "results.jsonl"), "w") as f:
         for r in scored:
             f.write(json.dumps(r) + "\n")
-    summary = summarize(scored)
-    by_role = {role: summarize([r for r in scored if r["role"] == role]) for role in ("train", "heldout")}
-    meta = {"model": args.model, "adapter": args.adapter, "n": args.n, "temperature": args.temperature,
+    ks = tuple(sorted({1, min(8, args.n), args.n}))
+    summary = summarize(scored, ks=ks)
+    by_role = {role: summarize([r for r in scored if r["role"] == role], ks=ks) for role in ("train", "heldout")}
+    meta = {"model": args.model, "adapter": args.adapter, "n": args.n, "thinking": args.thinking, "temperature": args.temperature,
             "max_tokens": args.max_tokens, "truncated": sum(r["truncated"] for r in scored)}
     with open(os.path.join(args.out, "summary.json"), "w") as f:
         json.dump({"meta": meta, "all": summary, **by_role}, f, indent=1)
-    title = f"{os.path.basename(args.model)}" + (" + LoRA" if args.adapter else "") + f" (n={args.n}, T={args.temperature})"
-    md = report_md(summary, by_role, title)
+    title = (f"{os.path.basename(args.model)}" + (" + LoRA" if args.adapter else "") + (" thinking" if args.thinking else "")
+             + f" (n={args.n}, T={args.temperature})")
+    md = report_md(summary, by_role, title, ks)
     with open(os.path.join(args.out, "summary.md"), "w") as f:
         f.write(md)
     print(md)
