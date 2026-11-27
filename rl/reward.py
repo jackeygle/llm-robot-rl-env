@@ -20,7 +20,7 @@ from concurrent.futures import ProcessPoolExecutor
 from sim.mapgen import split_seeds
 from tasks.registry import TASKS_BY_ID
 from verifier.static_check import extract_code
-from verifier.verify import CATEGORIES, ENV_ERROR, verify_jobs
+from verifier.verify import CATEGORIES, ENV_ERROR, Verdict, verify_jobs
 
 
 class VerifierReward:
@@ -36,14 +36,23 @@ class VerifierReward:
         with open(log_path, "w", newline="") as f:
             csv.writer(f).writerow(["call", "n", "mean_reward", "pass_rate", "verify_s", *CATEGORIES])
 
-    def __call__(self, prompts, completions, task_id, map_offset, uid, **kw) -> list[float]:
+    def __call__(self, prompts, completions, task_id, map_offset, uid, buggy_code=None, **kw) -> list[float]:
         texts = [c[0]["content"] if isinstance(c, list) else c for c in completions]
-        jobs = []
-        for text, tid, off in zip(texts, task_id, map_offset):
+        jobs, rejected = [], {}
+        for i, (text, tid, off) in enumerate(zip(texts, task_id, map_offset)):
             t = TASKS_BY_ID[tid]
-            jobs.append((extract_code(text), t.map_cfg, split_seeds("train", self.n_maps, offset=int(off)), t.robot))
+            if buggy_code is not None and buggy_code[i]:  # bug-fixing task: apply the edit blocks first
+                from bugs.edits import resolve
+                code, cat, detail = resolve(buggy_code[i], text)
+                if cat:
+                    rejected[i] = Verdict(cat, 0.0, False, detail)
+            else:
+                code = extract_code(text)
+            jobs.append((code, t.map_cfg, split_seeds("train", self.n_maps, offset=int(off)), t.robot))
         t0 = time.time()
-        verdicts = verify_jobs(jobs, pool=self.pool)
+        run = [j for i, j in enumerate(jobs) if i not in rejected]
+        done = iter(verify_jobs(run, pool=self.pool))
+        verdicts = [rejected[i] if i in rejected else next(done) for i in range(len(jobs))]
         dt = time.time() - t0
 
         rewards: list[float | None] = [None if v.category == ENV_ERROR else float(v.score) for v in verdicts]

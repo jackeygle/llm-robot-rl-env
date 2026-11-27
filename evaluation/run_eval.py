@@ -39,7 +39,7 @@ def generate(model: str, tasks, n: int, args) -> list[dict]:
     from vllm.lora.request import LoRARequest
 
     llm = LLM(model=model, dtype="bfloat16", max_model_len=args.max_model_len, seed=args.seed,
-              gpu_memory_utilization=0.85, enable_lora=bool(args.adapter), max_lora_rank=64,
+              gpu_memory_utilization=args.gpu_mem, enable_lora=bool(args.adapter), max_lora_rank=64,
               enforce_eager=args.eager)
     sp = SamplingParams(n=n, temperature=args.temperature, top_p=args.top_p, top_k=args.top_k,
                         max_tokens=args.max_tokens, seed=args.seed)
@@ -117,6 +117,7 @@ def main() -> None:
     ap.add_argument("--score-only", action="store_true")
     ap.add_argument("--eager", action="store_true", help="skip CUDA graph capture (faster start-up)")
     ap.add_argument("--thinking", action="store_true", help="Qwen3 thinking mode (reason before answering)")
+    ap.add_argument("--gpu-mem", type=float, default=0.85, help="vLLM gpu_memory_utilization")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     comp_path = os.path.join(args.out, "completions.jsonl")

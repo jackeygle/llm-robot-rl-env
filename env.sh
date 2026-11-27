@@ -16,3 +16,8 @@ export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 export VLLM_CACHE_ROOT=$_PROJ/.cache/vllm
 export TRITON_CACHE_DIR=$_PROJ/.cache/triton
+# JIT kernel builds (flashinfer, triton) link against -lcuda; compute nodes only ship libcuda.so.1
+if [ -e /usr/lib64/libcuda.so.1 ] && [ ! -e /usr/lib64/libcuda.so ]; then
+  mkdir -p "$_PROJ/.cache/libcuda" && ln -sf /usr/lib64/libcuda.so.1 "$_PROJ/.cache/libcuda/libcuda.so"
+  export LIBRARY_PATH="$_PROJ/.cache/libcuda:${LIBRARY_PATH:-}"
+fi

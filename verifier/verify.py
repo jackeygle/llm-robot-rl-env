@@ -55,6 +55,8 @@ class EpisodeScore:
     components: dict
     score: float
     error: str | None = None
+    end_pos: tuple[float, float] | None = None   # robot position when the episode ended
+    goal_dist: float | None = None               # distance to the goal at that moment
 
 
 @dataclass
@@ -171,8 +173,10 @@ def verify_code(code: str | None, cfg: MapConfig, seeds: list[int],
             else:
                 status, err = fatal[0], "not run: " + fatal[1]
             comp, sc = score_episode(ep, status)
+            p = ep.position
             episodes.append(EpisodeScore(seed, status, ep.step_count, ep.result().progress if status != REACHED else 1.0,
-                                         comp, sc, err))
+                                         comp, sc, err, (round(float(p[0]), 2), round(float(p[1]), 2)),
+                                         round(ep.dist_to_goal, 2)))
 
     score = sum(e.score for e in episodes) / len(episodes)
     statuses = [e.status for e in episodes]

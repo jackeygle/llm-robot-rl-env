@@ -37,6 +37,28 @@ def build_dataset(rows_per_task: int, n_maps: int, seed: int, task_ids: list[str
     return Dataset.from_list(rows).shuffle(seed=seed)
 
 
+def build_bugfix_dataset(path: str, rows_per_inst: int, n_maps: int, seed: int,
+                         keep_ids: set[str] | None = None) -> Dataset:
+    """Train-split bug instances; each row gets its own train-split maps for the reward."""
+    from bugs.prompt import messages as bug_messages
+    insts = [json.loads(l) for l in open(path)]
+    insts = [i for i in insts if i["split"] == "train" and (keep_ids is None or i["id"] in keep_ids)]
+    rows = []
+    for k, inst in enumerate(insts):
+        for j in range(rows_per_inst):
+            rows.append({"prompt": bug_messages(inst), "task_id": inst["task_id"], "uid": f"{inst['id']}/{j}",
+                         "buggy_code": inst["buggy_code"],
+                         "map_offset": 1_000_000 + (k * rows_per_inst + j) * n_maps})
+    print(f"bug-fixing dataset: {len(insts)} train instances x {rows_per_inst} = {len(rows)} rows", flush=True)
+    return Dataset.from_list(rows).shuffle(seed=seed)
+
+
+def n_keep(args) -> int:
+    insts = [json.loads(l) for l in open(args.instances)]
+    keep = set(open(args.keep_ids).read().split()) if args.keep_ids else None
+    return sum(i["split"] == "train" and (keep is None or i["id"] in keep) for i in insts)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="Qwen/Qwen3-1.7B")
@@ -55,6 +77,11 @@ def main() -> None:
     ap.add_argument("--save-steps", type=int, default=25)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--train-tasks", default=None, help="comma-separated subset of train task ids")
+    ap.add_argument("--env", default="nav", choices=["nav", "bugfix"], help="write controllers / fix buggy ones")
+    ap.add_argument("--instances", default="data/bugfix/instances.jsonl")
+    ap.add_argument("--keep-ids", default=None, help="file with one instance id per line (learnable subset)")
+    ap.add_argument("--resumable", action="store_true",
+                    help="save optimizer state in checkpoints and resume from the latest one (chunked jobs)")
     args = ap.parse_args()
 
     import torch
@@ -89,13 +116,14 @@ def main() -> None:
         gradient_checkpointing=True,
         logging_steps=1,
         save_steps=args.save_steps,
-        save_only_model=True,
+        save_only_model=not args.resumable,
+        save_total_limit=3 if args.resumable else None,
         report_to="none",
         seed=args.seed,
         use_vllm=args.use_vllm,
         vllm_mode="colocate",
         vllm_gpu_memory_utilization=args.vllm_mem,
-        vllm_max_model_length=4096,
+        vllm_max_model_length=8192 if args.env == "bugfix" else 4096,
     )
     peft_cfg = LoraConfig(r=args.lora_r, lora_alpha=2 * args.lora_r, lora_dropout=0.05, task_type="CAUSAL_LM",
                           target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"])
@@ -103,12 +131,20 @@ def main() -> None:
         model=args.model,
         reward_funcs=reward,
         args=cfg,
-        train_dataset=build_dataset(rows_per_task=200, n_maps=args.train_maps, seed=args.seed,
-                                    task_ids=args.train_tasks.split(",") if args.train_tasks else None),
+        train_dataset=(build_bugfix_dataset(
+                           args.instances, n_maps=args.train_maps, seed=args.seed,
+                           keep_ids=set(open(args.keep_ids).read().split()) if args.keep_ids else None,
+                           rows_per_inst=max(4, -(-args.max_steps * args.prompts_per_step // max(1, n_keep(args)))))
+                       if args.env == "bugfix" else
+                       build_dataset(rows_per_task=200, n_maps=args.train_maps, seed=args.seed,
+                                     task_ids=args.train_tasks.split(",") if args.train_tasks else None)),
         peft_config=peft_cfg,
     )
     trainer.model.print_trainable_parameters()
-    trainer.train()
+    import glob
+    resume = args.resumable and bool(glob.glob(os.path.join(args.out, "checkpoint-*")))
+    print("resuming from latest checkpoint" if resume else "starting from scratch", flush=True)
+    trainer.train(resume_from_checkpoint=True if resume else None)
     final = os.path.join(args.out, "final")
     trainer.save_model(final)
     with open(os.path.join(args.out, "log_history.json"), "w") as f:

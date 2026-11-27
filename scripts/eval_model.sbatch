@@ -15,5 +15,5 @@ nvidia-smi --query-gpu=name --format=csv,noheader
 IFS=';' read -ra list <<< "$RUNS"
 for args in "${list[@]}"; do
   echo "=== $args"
-  python -m evaluation.run_eval $args 2>&1 | grep -v -E "Warning|warn\(" | grep -E "generated|verified|^\| (all|train|heldout) |truncated|Traceback|Error" || true
+  python -m ${MODULE:-evaluation.run_eval} $args 2>&1 | grep -v -E "Warning|warn\(" | grep -E "generated|verified|^\| (all|train|heldout|test[a-z_]*) |truncated|Truncated|Outcomes|Answer form|Traceback|Error" || true
 done

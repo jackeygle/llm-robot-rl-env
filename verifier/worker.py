@@ -18,6 +18,7 @@ import json
 import math
 import os
 import sys
+import traceback
 
 _proto_out = os.fdopen(os.dup(1), "w", buffering=1)
 _null = os.open(os.devnull, os.O_WRONLY)
@@ -98,7 +99,9 @@ def main():
             else:
                 _reply({"error": f"unknown cmd {cmd!r}"})
         except BaseException as e:  # noqa: BLE001  (SystemExit etc. from user code too)
-            _reply({"error": f"{type(e).__name__}: {e}"[:500]})
+            lines = [f.lineno for f in traceback.extract_tb(e.__traceback__) if f.filename == "controller.py"]
+            where = f" (controller.py line {lines[-1]})" if lines else ""
+            _reply({"error": f"{type(e).__name__}: {e}"[:400] + where})
 
 
 if __name__ == "__main__":
