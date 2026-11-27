@@ -110,6 +110,48 @@ def surface_distance(px, py, circles, boxes) -> np.ndarray:
     return d
 
 
+LIDAR_BEAMS = 36          # one beam every 10 degrees, world frame, beam 0 along +x, counter-clockwise
+LIDAR_MAX_RANGE = 5.0     # metres; limited-sensing tasks use their sensing range instead
+
+
+def lidar_scan(px: float, py: float, circles, boxes, arena: float,
+               n_beams: int = LIDAR_BEAMS, max_range: float = LIDAR_MAX_RANGE) -> np.ndarray:
+    """Distance from (px, py) along each beam to the first obstacle surface or arena wall, capped at max_range."""
+    ang = np.arange(n_beams) * (2 * np.pi / n_beams)
+    dx, dy = np.cos(ang), np.sin(ang)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        tx = np.where(dx > 0, (arena - px) / dx, np.where(dx < 0, -px / dx, np.inf))
+        ty = np.where(dy > 0, (arena - py) / dy, np.where(dy < 0, -py / dy, np.inf))
+    t = np.minimum(tx, ty)
+    if circles:
+        c = np.array([(o.x, o.y, o.r) for o in circles])
+        ox, oy = px - c[:, 0, None], py - c[:, 1, None]          # (n_obs, 1)
+        b = ox * dx + oy * dy                                      # (n_obs, n_beams)
+        cc = ox ** 2 + oy ** 2 - c[:, 2, None] ** 2
+        disc = b ** 2 - cc
+        hit = np.where(disc >= 0, -b - np.sqrt(np.maximum(disc, 0)), np.inf)
+        hit = np.where(cc <= 0, 0.0, np.where(hit >= 0, hit, np.inf))  # inside -> 0, behind -> miss
+        t = np.minimum(t, hit.min(axis=0))
+    if boxes:
+        bx = np.array([(o.x - o.hx, o.x + o.hx, o.y - o.hy, o.y + o.hy) for o in boxes])
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t1x, t2x = (bx[:, 0, None] - px) / dx, (bx[:, 1, None] - px) / dx
+            t1y, t2y = (bx[:, 2, None] - py) / dy, (bx[:, 3, None] - py) / dy
+        tminx, tmaxx = np.minimum(t1x, t2x), np.maximum(t1x, t2x)
+        tminy, tmaxy = np.minimum(t1y, t2y), np.maximum(t1y, t2y)
+        # rays parallel to an axis: inside the slab -> unbounded, outside -> miss
+        inx = (bx[:, 0, None] <= px) & (px <= bx[:, 1, None])
+        iny = (bx[:, 2, None] <= py) & (py <= bx[:, 3, None])
+        tminx = np.where(dx == 0, np.where(inx, -np.inf, np.inf), tminx)
+        tmaxx = np.where(dx == 0, np.where(inx, np.inf, -np.inf), tmaxx)
+        tminy = np.where(dy == 0, np.where(iny, -np.inf, np.inf), tminy)
+        tmaxy = np.where(dy == 0, np.where(iny, np.inf, -np.inf), tmaxy)
+        tn, tf = np.maximum(tminx, tminy), np.minimum(tmaxx, tmaxy)
+        hit = np.where((tf >= tn) & (tf >= 0), np.maximum(tn, 0.0), np.inf)
+        t = np.minimum(t, hit.min(axis=0))
+    return np.minimum(t, max_range)
+
+
 def _symmetry(k: int, arena: float):
     """One of the 8 symmetries of the square [0, arena]^2 (k in 0..7)."""
     c = arena / 2

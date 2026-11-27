@@ -20,11 +20,18 @@ from tasks.registry import TRAIN_TASKS
 from .reward import VerifierReward
 
 
-def build_dataset(rows_per_task: int, n_maps: int, seed: int) -> Dataset:
+def build_dataset(rows_per_task: int, n_maps: int, seed: int, task_ids: list[str] | None = None) -> Dataset:
+    tasks = [t for t in TRAIN_TASKS if task_ids is None or t.id in task_ids]
+    if task_ids is not None:
+        unknown = set(task_ids) - {t.id for t in TRAIN_TASKS}
+        if unknown:
+            raise ValueError(f"not training tasks: {sorted(unknown)}")
     rows = []
-    for t in TRAIN_TASKS:
+    for t in tasks:
         for j in range(rows_per_task):
             uid = f"{t.id}/{j}"
+            # map seeds depend on the task's position in the full train list, so a task gets the
+            # same training maps whichever subset it is trained in
             rows.append({"prompt": messages(t), "task_id": t.id, "uid": uid,
                          "map_offset": (TRAIN_TASKS.index(t) * rows_per_task + j) * n_maps})
     return Dataset.from_list(rows).shuffle(seed=seed)
@@ -47,6 +54,7 @@ def main() -> None:
     ap.add_argument("--vllm-mem", type=float, default=0.3)
     ap.add_argument("--save-steps", type=int, default=25)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--train-tasks", default=None, help="comma-separated subset of train task ids")
     args = ap.parse_args()
 
     import torch
@@ -95,7 +103,8 @@ def main() -> None:
         model=args.model,
         reward_funcs=reward,
         args=cfg,
-        train_dataset=build_dataset(rows_per_task=200, n_maps=args.train_maps, seed=args.seed),
+        train_dataset=build_dataset(rows_per_task=200, n_maps=args.train_maps, seed=args.seed,
+                                    task_ids=args.train_tasks.split(",") if args.train_tasks else None),
         peft_config=peft_cfg,
     )
     trainer.model.print_trainable_parameters()

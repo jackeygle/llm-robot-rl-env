@@ -19,6 +19,9 @@ All vectors are plain Python lists (not numpy arrays); convert them yourself if 
 - obs["arena_size"], obs["robot_radius"], obs["goal_radius"], obs["max_speed"], obs["max_accel"]: floats.
 - obs["dt"]: control period in seconds (your function is called once per period).
 - obs["sensing_range"]: None if every obstacle is listed, otherwise the perception radius in metres.
+- obs["lidar"]: list of 36 distances in metres from the robot centre to the nearest obstacle surface or arena
+  wall. Beam k points at angle k * 10 degrees in the world frame (beam 0 along +x, counter-clockwise).
+  Values are capped at obs["lidar_max_range"]. Subtract robot_radius to get the free distance.
 - obs["step"], obs["max_steps"]: current step index and the step budget of the episode."""
 
 _HOLO = """\

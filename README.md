@@ -5,7 +5,9 @@ verifier scores the controller by running it in a MuJoCo simulation on freshly g
 covers the whole loop: environment, sandboxed verifier, task suite, baseline evaluation of open models,
 GRPO fine-tuning with LoRA, and a before/after comparison.
 
-![maps](docs/maps_baselines.png)
+![environment](docs/env_3d.png)
+
+*MuJoCo renders of eight tasks with the reference controller (blue trail; red disc = goal).*
 
 ## Results
 
@@ -197,4 +199,7 @@ python -m evaluation.analyze compare outputs/eval/baseline/qwen3-1.7b outputs/ev
 ```
 
 To watch the 3D simulation (needs a display, e.g. an Open OnDemand desktop):
-`python -m sim.viewer --preset u_trap --seed 3 --controller potential_field`.
+`python -m sim.viewer --task t09_u_trap --file solutions/reference_astar.py`
+(or `--completion <run>/completions.jsonl --sample 0` for a model-written controller).
+Without a display, `MUJOCO_GL=egl python -m sim.render3d --task t09_u_trap --controller solutions/reference_astar.py --out u_trap.gif`
+writes an animated GIF.

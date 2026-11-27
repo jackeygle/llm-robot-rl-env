@@ -122,6 +122,25 @@ def test_ordinary_class_code_is_accepted():
     assert v.category == PASS, v.detail
 
 
+def test_exception_costs_only_that_map():
+    """A controller that crashes only in some situations keeps the credit it earns elsewhere."""
+    src = code("""
+        import math
+        def control(obs):
+            px, py = obs["position"]; gx, gy = obs["goal"]
+            if gx < 5.0:
+                raise RuntimeError("bug on this kind of map")
+            d = math.hypot(gx - px, gy - py) or 1e-9
+            s = min(obs["max_speed"], d / obs["dt"])
+            return ((gx - px) / d * s, (gy - py) / d * s)
+    """)
+    seeds = split_seeds("dev", 8)
+    v = verify_code(src, OPEN, seeds)
+    statuses = [e.status for e in v.episodes]
+    assert "controller_error" in statuses and "reached" in statuses, statuses
+    assert v.category == WRONG_ANSWER and 0 < v.score < 1
+
+
 def test_exception_is_wrong_answer():
     v = verify_code("def control(obs):\n    return 1 / 0\n", OPEN, SEEDS)
     assert v.category == WRONG_ANSWER and v.score == 0

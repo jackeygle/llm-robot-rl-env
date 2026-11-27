@@ -160,7 +160,13 @@ def verify_code(code: str | None, cfg: MapConfig, seeds: list[int],
                     status, err = CONTROLLER_TIMEOUT, str(e)
                 except SandboxError as e:
                     status, err = CONTROLLER_ERROR, str(e)
-                if status in (CONTROLLER_TIMEOUT, CONTROLLER_ERROR) and stop_on_fatal:
+                # An exception in control() only costs that map: the sandbox is still alive and the
+                # next episode starts from a fresh namespace. Timeouts and a dead sandbox end the
+                # submission (restarting costs more than the rollout, and the code is unusable).
+                # (Before this change any exception zeroed every remaining map, which made
+                # ambitious-but-imperfect controllers score below trivial ones.)
+                if stop_on_fatal and (status == CONTROLLER_TIMEOUT or
+                                      (status == CONTROLLER_ERROR and sb.proc.poll() is not None)):
                     fatal = (status, err)
             else:
                 status, err = fatal[0], "not run: " + fatal[1]

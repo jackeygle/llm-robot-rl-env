@@ -19,7 +19,7 @@ from typing import Any, Callable
 import mujoco
 import numpy as np
 
-from .mapgen import MapSpec, surface_distance
+from .mapgen import LIDAR_BEAMS, LIDAR_MAX_RANGE, MapSpec, lidar_scan, surface_distance
 
 
 @dataclass(frozen=True)
@@ -86,9 +86,14 @@ def build_mjcf(spec: MapSpec, rc: RobotConfig) -> str:
     yaw_act = f'<velocity joint="yaw" kv="{rc.kv * 0.1}" ctrlrange="{-rc.max_turn_rate} {rc.max_turn_rate}"/>' if diff else ""
     return f"""<mujoco model="nav2d">
   <option timestep="{rc.physics_dt}" gravity="0 0 0" integrator="implicitfast"/>
-  <visual><global offwidth="640" offheight="640"/></visual>
+  <visual>
+    <global offwidth="1280" offheight="1280"/>
+    <headlight ambient=".45 .45 .45" diffuse=".5 .5 .5"/>
+  </visual>
   <worldbody>
     <light pos="{A/2} {A/2} 8" dir="0 0 -1"/>
+    <camera name="overview" pos="{A/2} {-A * 0.42} {A * 0.95}" xyaxes="1 0 0 0 0.66 0.75"/>
+    <camera name="top" pos="{A/2} {A/2} {A * 1.25}" xyaxes="1 0 0 0 1 0"/>
     {''.join(geoms)}
     <body name="robot" pos="{sx} {sy} 0.15">
       <joint name="x" type="slide" axis="1 0 0"/>
@@ -186,6 +191,9 @@ class Episode:
         for b in self.spec.boxes:
             if cfg.sensing_range is None or surface_distance(p[0], p[1], (), (b,)) <= cfg.sensing_range:
                 obstacles.append({"type": "box", "center": [b.x, b.y], "half_size": [b.hx, b.hy]})
+        rng = cfg.sensing_range if cfg.sensing_range is not None else LIDAR_MAX_RANGE
+        scan = lidar_scan(float(p[0]), float(p[1]), self.spec.circles, self.spec.boxes, cfg.arena,
+                          LIDAR_BEAMS, rng)
         obs = {
             "drive": self.rc.drive,
             "position": [float(p[0]), float(p[1])],
@@ -201,6 +209,8 @@ class Episode:
             "sensing_range": cfg.sensing_range,
             "step": self.step_count,
             "max_steps": self.max_steps,
+            "lidar": [round(float(x), 4) for x in scan],
+            "lidar_max_range": float(rng),
         }
         if self.diff:
             th = math.atan2(math.sin(self.heading), math.cos(self.heading))

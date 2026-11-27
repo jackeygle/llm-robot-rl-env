@@ -15,5 +15,5 @@ nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 for size in ${MODELS:-1.7B 4B 8B}; do
   echo "=== Qwen3-$size"
   python -m evaluation.run_eval --model Qwen/Qwen3-$size --n 8 --eager \
-      --out outputs/eval/baseline/qwen3-${size,,} 2>&1 | grep -v -E "Warning|warn\(" || true
+      --out ${OUTROOT:-outputs/eval/baseline}/qwen3-${size,,} 2>&1 | grep -v -E "Warning|warn\(" || true
 done
